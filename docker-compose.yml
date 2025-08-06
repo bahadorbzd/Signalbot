@@ -1,0 +1,83 @@
+networks:
+  signalbot-network:
+
+x-python: &python
+  restart: on-failure
+  build: .
+  networks:
+    - signalbot-network
+
+services:
+  redis:
+    image: redis:latest
+    command: redis-server --save "" --appendonly no
+    restart: always
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
+    networks:
+      - signalbot-network
+
+  mysql:
+    image: mysql:8.0
+    restart: always
+    depends_on:
+      - redis
+    environment:
+      MYSQL_ROOT_PASSWORD: password
+      MYSQL_DATABASE: signalbot
+    volumes:
+      - ./mysql:/var/lib/mysql
+    healthcheck:
+      test: [ "CMD", "mysqladmin", "ping", "-h", "localhost" ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+    networks:
+      - signalbot-network
+
+  api:
+    <<: *python
+    depends_on:
+      - mysql
+    entrypoint:
+      - sh
+      - -c
+      - |
+        ./wait-for-it.sh mysql:3306 --timeout=60 --strict -- \
+        ./entrypoint.sh
+
+  celery-beat:
+    <<: *python
+    depends_on:
+      - api
+    entrypoint:
+      - sh
+      - -c
+      - |
+        ./wait-for-it.sh api:8000 --timeout=60 --strict -- celery -A signalbot beat --loglevel=info
+
+  celery-worker:
+    <<: *python
+    depends_on:
+      - celery-beat
+    entrypoint:
+      - sh
+      - -c
+      - |
+        ./wait-for-it.sh api:8000 --timeout=60 --strict -- ./start_celery_worker.sh
+
+  streamlit:
+    <<: *python
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:8501:8501"
+    entrypoint:
+      - sh
+      - -c
+      - |
+        ./wait-for-it.sh api:8000 --timeout=60 --strict -- streamlit run streamlit_app/app.py
